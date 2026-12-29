@@ -198,6 +198,22 @@ input,select,textarea{font-family:inherit; font-size:16px; color:var(--text);}
 #inspInput:focus{border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft);}
 .insp-bar{display:flex; align-items:center; justify-content:flex-end; margin-top:10px; gap:8px;}
 .insp-list{margin-top:12px; display:flex; flex-direction:column; gap:8px;}
+/* P32: 折叠行样式（手机友好：44px 级触达、单行省略、箭头标识） */
+.insp-row{display:flex; align-items:center; gap:10px; padding:12px 14px; min-height:44px;
+  background:#7c6a9c; border:1px solid #6b5a8a; border-radius:10px; cursor:pointer; user-select:none;}
+.insp-row:active{filter:brightness(1.08);}
+.insp-row-grip{color:rgba(255,255,255,.6); flex-shrink:0; font-size:13px; letter-spacing:-2px; cursor:grab; padding:4px 2px;}
+.insp-row-title{flex:1; min-width:0; font-size:14px; font-weight:700; color:#fff;
+  font-family:var(--font-serif); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+.insp-row-date{font-size:12px; color:rgba(255,255,255,.75); flex-shrink:0;}
+.insp-row-arrow{color:rgba(255,255,255,.75); flex-shrink:0; font-size:12px;}
+/* P32c: 收起按钮 = 右下角小三角（在 meta 行尾部，不压正文） */
+.insp-collapse{border:none; background:transparent; color:rgba(255,255,255,.85); font-size:15px;
+  padding:2px 8px; cursor:pointer; flex-shrink:0; line-height:1;}
+.insp-collapse:active{color:#fff;}
+/* P32c: 拖拽中的行视觉反馈 */
+.insp-row[draggable="true"]{transition:opacity .15s;}
+
 .insp-empty{text-align:center; color:var(--muted); font-size:13px; padding:18px; border:1px dashed var(--border); border-radius:10px; background:var(--card2);}
 .insp-item{
   background:#7c6a9c; border:1px solid #6b5a8a; border-radius:10px;
@@ -246,7 +262,24 @@ input,select,textarea{font-family:inherit; font-size:16px; color:var(--text);}
   border:1px solid var(--border); background:var(--card2); color:var(--muted);
 }
 .entry-card .toggle.off{color:var(--danger); border-color:var(--danger-soft); background:var(--danger-soft);}
-@media (max-width:720px){ .entry-cards{grid-template-columns:1fr;} }
+/* P33: 模块小卡（竖排：图标上/名称下/条数），桌面与手机统一 3 列同行 */
+.p33-tile{padding:14px 8px 12px; text-align:center;}
+.p33-tile .p33-icon{width:52px; height:52px; margin:0 auto 8px; border-radius:14px; overflow:hidden;}
+.p33-tile .p33-icon .entry-icon, .p33-tile .p33-icon > *{width:52px; height:52px; border-radius:14px;}
+.p33-name{font-size:15px; font-weight:700; color:var(--text); font-family:var(--font-serif); margin-bottom:3px;}
+.p33-count{font-size:11px; color:var(--muted);}
+.p33-toggle{position:absolute; top:8px; right:8px; width:22px; height:22px; border-radius:50%;
+  border:none; background:transparent; color:var(--ok); font-size:11px; cursor:pointer; padding:0; line-height:1;}
+.p33-toggle.off{color:var(--muted);}
+.p33-tile.disabled{opacity:.45;}
+@media (max-width:720px){
+  .entry-cards{grid-template-columns:repeat(3,1fr); gap:10px;}
+  .entry-card{padding:14px 8px 12px;}
+  .entry-card .ec-top{display:none;}
+  .entry-card .entry-num{display:none;}
+  .entry-card .ec-enter{display:none;}
+}
+@media (max-width:720px){ .entry-cards.legacy-big{grid-template-columns:1fr;} }
 
 /* 四象限 */
 .quadrant-intro{
@@ -1358,6 +1391,7 @@ function applyRecurrence(s){
     let changed = false;
     for(const t of s.quadrantTasks){
       if(t.repeat !== 'monthly') continue;
+      if(!t.done && t.due) continue;   /* P31: 未完成不翻篇，逾期保留 */
       const day = (t.repeatDay && t.repeatDay >= 1 && t.repeatDay <= 31) ? t.repeatDay
                 : (t.due ? parseInt(t.due.slice(8,10),10) : 10);
       let d = new Date(today.getFullYear(), today.getMonth(), day);
@@ -1388,6 +1422,9 @@ function toggleTaskDone(id){
   const t = collectTasks().find(x => x.id === id);
   if(!t) return;
   updateTaskField(id, 'done', !t.done);
+  /* P31b: 完成月度循环任务时当场翻篇（滚到下个 repeatDay），不等轮询。
+     注意 t 是 collectTasks 的副本，t.done 是打勾前的旧值：旧值 false = 这次点击是「标记完成」 */
+  if(t.repeat === 'monthly' && !t.done){ applyRecurrence(state); }
   saveState();
   renderAll();
 }
@@ -3615,6 +3652,397 @@ document.addEventListener('click', function(e){
     wbEditingCat = ''; saveState(); renderAll(); say('已删除分类：' + name);
   }
 });
+
+/* ===== P30（2026-12-29）：周期任务 · 每月固定事项 ===== */
+let wbEditingRecur = '';      /* 正在编辑的任务 id；'new' = 新建行 */
+let wbRecurConfirmId = '';    /* 待二次确认删除的任务 id */
+
+function wbQuadrantOfFields(important, urgent){
+  /* 与 quadrantOf / moveTaskToQuadrant 同一张 map（v3 §7），不另写 */
+  if(important && urgent) return 'q1';
+  if(!important && urgent) return 'q2';
+  if(important && !urgent) return 'q3';
+  return 'q4';
+}
+function wbRecurComputeDue(day, base){
+  /* 由 repeatDay 算下一个发生日：本月该日已过 → 下月（base 传入可测未来月份） */
+  const now = base ? new Date(base) : new Date();
+  const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let d = new Date(now.getFullYear(), now.getMonth(), day);
+  if(d < today0) d = new Date(now.getFullYear(), now.getMonth() + 1, day);
+  const fmt = x => x.getFullYear() + '-' + String(x.getMonth()+1).padStart(2,'0') + '-' + String(x.getDate()).padStart(2,'0');
+  return fmt(d);
+}
+function wbRecurQuadrantLabel(q){
+  return { q1:'重要·紧急', q2:'紧急·不重要', q3:'重要·不紧急', q4:'不重要·不紧急' }[q] || 'q?';
+}
+
+/* 卡片渲染：容器挂在「分类管理」卡片之后 */
+function wbRenderRecurManager(){
+  let box = $('wbRecurManager');
+  if(!box){
+    /* 插在「分类管理」卡片之后（若已渲染），否则退到分类开关卡片之后 */
+    const catBox = $('wbCatManager');
+    const anchorCard = (catBox && catBox.closest('.settings-card')) ||
+      ($('categorySettings') && $('categorySettings').closest('.settings-card'));
+    if(!anchorCard) return;
+    const card = document.createElement('div');
+    card.className = 'settings-card';
+    card.innerHTML = '<h4>周期任务 · 每月固定事项</h4><div id="wbRecurManager"></div>';
+    anchorCard.insertAdjacentElement('afterend', card);
+    box = $('wbRecurManager');
+  }
+  const all = state.quadrantTasks || [];
+  /* 只列「周期任务」：repeat='monthly' 的，或停用过的（有 dueTime+remindLeadDays 标记的走这里）。
+     判定：任务上有 recurOn 标记（本卡片写入时打上），兼容早前直接写数据的条目。 */
+  const rows = all.filter(t => t.repeat === 'monthly' || t.recurOn || t.wbRecurOff);
+  let html = `<p class="desc" style="font-size:13px;color:var(--muted);margin:6px 0 12px;">
+    每月几号的固定事项（如交房租）在这里设置。到点前几天会自动出现在四象限里，完成后次月自动翻篇。
+    日期只能选 1–28 号（29–31 在小月不存在，为避免混乱不开放）。只做「到点出现在象限」，无声音提醒。
+    停用 ≠ 删除：停用后任务保留在数据里，只是不再按月滚动。
+  </p>`;
+  rows.forEach(function(t){
+    const off = !t.repeat;
+    if(wbEditingRecur === t.id){
+      html += wbRecurFormHTML(t, false);
+    } else {
+      const q = wbQuadrantOfFields(!!t.important, !!t.urgent);
+      html += `<div class="set-row" style="flex-wrap:wrap;gap:6px;">
+        <span class="k" style="flex:1;min-width:180px;">${esc(t.title || '(未命名)')}
+          <small>每月 ${t.wbRecurOffDay || t.repeatDay || '-'} 号 ${esc(t.dueTime || '17:00')} · 提前 ${t.remindLeadDays || 0} 天 · ${wbRecurQuadrantLabel(q)} · ${esc(t.source || '')}${off ? ' · 已停用' : ''}</small>
+        </span>
+        <button class="btn small" data-wb-recur-act="edit" data-wb-id="${esc(t.id)}">编辑</button>
+        <button class="btn small ${off ? 'primary' : ''}" data-wb-recur-act="${off ? 'enable' : 'disable'}" data-wb-id="${esc(t.id)}">${off ? '启用' : '停用'}</button>
+        <button class="btn small" data-wb-recur-act="${wbRecurConfirmId === t.id ? 'del-now' : 'del'}" data-wb-id="${esc(t.id)}">${wbRecurConfirmId === t.id ? '再点一次确认删除' : '删除'}</button>
+      </div>`;
+    }
+  });
+  if(!rows.length) html += '<div class="set-row"><span class="k">还没有周期任务，用下面按钮新增一条</span></div>';
+  if(wbEditingRecur === 'new'){
+    html += wbRecurFormHTML(null, true);
+  } else {
+    html += `<div class="set-actions" style="margin-top:12px;">
+      <button class="btn small primary" data-wb-recur-act="new">＋ 新增周期任务</button>
+    </div>`;
+  }
+  box.innerHTML = html;
+}
+
+/* 编辑/新建表单行（同一段代码服务两种模式） */
+function wbRecurFormHTML(t, isNew){
+  const v = {
+    title: isNew ? '' : (t.title || ''),
+    day: isNew ? 10 : (t.wbRecurOffDay || t.repeatDay || 10),
+    time: isNew ? '17:00' : (t.dueTime || '17:00'),
+    lead: isNew ? 3 : (t.remindLeadDays || 0),
+    q: isNew ? 'q1' : wbQuadrantOfFields(!!t.important, !!t.urgent),
+    source: isNew ? (wbCatNames()[0] || '') : (t.source || '')
+  };
+  const srcSel = ['<option value="事务">事务处理器</option>'].concat(wbCatNames().map(function(n){
+    return '<option value="' + esc(n) + '"' + (v.source === n ? ' selected' : '') + '>' + esc(n) + '</option>';
+  })).join('');
+  /* 现役条目的 source 可能是历史路径，不在下拉选项里。
+     追加一个只读的「保持原值」选项，避免保存时被改写成第一项（数据防污染）。 */
+  const knownSrc = v.source === '事务' || wbCatNames().indexOf(v.source) >= 0;
+  const srcSelFull = knownSrc ? srcSel
+    : srcSel + '<option value="' + esc(v.source) + '" selected>' + esc(v.source) + '（保持原分类）</option>';
+  const qOpt = function(val, label){ return '<option value="' + val + '"' + (v.q === val ? ' selected' : '') + '>' + label + '</option>'; };
+  return `<div class="set-row" style="flex-wrap:wrap;gap:8px;background:var(--card2);border-radius:8px;padding:10px;">
+    <input type="text" id="wbRecurTitle" maxlength="30" placeholder="任务名称，如 交房租" value="${esc(v.title)}" style="flex:1;min-width:150px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);">
+    <label style="font-size:12px;color:var(--muted);">每月
+      <input type="number" id="wbRecurDay" min="1" max="28" value="${v.day}" style="width:64px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);"> 号</label>
+    <label style="font-size:12px;color:var(--muted);">
+      <input type="time" id="wbRecurTime" value="${esc(v.time)}" style="padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);"></label>
+    <label style="font-size:12px;color:var(--muted);">提前
+      <input type="number" id="wbRecurLead" min="0" max="28" value="${v.lead}" style="width:56px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);"> 天出现</label>
+    <label style="font-size:12px;color:var(--muted);">象限
+      <select id="wbRecurQuad" style="padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);">
+        ${qOpt('q1','重要·紧急')}${qOpt('q2','紧急·不重要')}${qOpt('q3','重要·不紧急')}${qOpt('q4','不重要·不紧急')}
+      </select></label>
+    <label style="font-size:12px;color:var(--muted);">分类
+      <select id="wbRecurSource" style="padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);">${srcSelFull}</select></label>
+    <button class="btn small primary" data-wb-recur-act="${isNew ? 'save-new' : 'save-edit'}" data-wb-id="${isNew ? '' : esc(t.id)}">保存</button>
+    <button class="btn small" data-wb-recur-act="cancel">取消</button>
+  </div>`;
+}
+
+/* 读取表单 → 写入任务对象（新建必带 id/inQuadrant/due；旧条目保留原 id） */
+function wbRecurSaveFromForm(id){
+  const g = x => $(x) ? $(x).value : '';
+  const title = g('wbRecurTitle').trim();
+  if(!title){ toast('任务名称不能为空'); return false; }
+  const day = parseInt(g('wbRecurDay'), 10);
+  if(!(day >= 1 && day <= 28)){ toast('每月几号只能填 1–28'); return false; }
+  const time = g('wbRecurTime') || '17:00';
+  let lead = parseInt(g('wbRecurLead'), 10); if(!(lead >= 0)) lead = 0; if(lead > 28) lead = 28;
+  const q = g('wbRecurQuad') || 'q1';
+  const src = g('wbRecurSource') || '';
+  const qmap = { q1:{important:true,urgent:true}, q2:{important:false,urgent:true}, q3:{important:true,urgent:false}, q4:{important:false,urgent:false} };
+  const fq = qmap[q] || qmap.q1;
+  if(!state.quadrantTasks) state.quadrantTasks = [];
+  let t;
+  if(id){
+    t = state.quadrantTasks.find(x => x.id === id);
+    if(!t){ toast('任务不存在，可能已被删除'); return false; }
+  } else {
+    t = { id: 'recur-' + Date.now(), done:false, remind:false, remindLead:0, url:'', note:'', inQuadrant:true, recurOn:true };
+    state.quadrantTasks.push(t);
+  }
+  t.title = title;
+  t.repeat = 'monthly';
+  t.repeatDay = day;
+  t.dueTime = time;
+  t.remindLeadDays = lead;
+  t.important = !!fq.important;
+  t.urgent = !!fq.urgent;
+  t.inQuadrant = true;
+  t.recurOn = true;
+  t.source = src;
+  t.wbRecurOffDay = undefined;   /* 若曾停用，清掉停用前的日期备份 */
+  t.due = wbRecurComputeDue(day);   /* 立即生效：把 due 滚到下一个发生日 */
+  if(t.done) t.done = false;
+  return true;
+}
+
+/* 周期卡片事件（独立 data-wb-recur-act 委托，不碰既有 data-action / data-wb-act） */
+document.addEventListener('click', function(e){
+  const el = e.target.closest ? e.target.closest('[data-wb-recur-act]') : null;
+  if(!el || el.disabled) return;
+  const act = el.getAttribute('data-wb-recur-act');
+  const id = el.getAttribute('data-wb-id') || '';
+  const say = function(m){ try{ toast(m); }catch(err){} };
+  if(act === 'new'){
+    wbEditingRecur = 'new'; wbRecurConfirmId = ''; wbRenderRecurManager();
+    setTimeout(function(){ const i = $('wbRecurTitle'); if(i) i.focus(); }, 30);
+  } else if(act === 'cancel'){
+    wbEditingRecur = ''; wbRecurConfirmId = ''; wbRenderRecurManager();
+  } else if(act === 'edit'){
+    wbEditingRecur = id; wbRecurConfirmId = ''; wbRenderRecurManager();
+  } else if(act === 'save-new'){
+    if(wbRecurSaveFromForm('')){ wbEditingRecur = ''; saveState(); renderAll(); say('已新增周期任务'); }
+  } else if(act === 'save-edit'){
+    if(wbRecurSaveFromForm(id)){ wbEditingRecur = ''; saveState(); renderAll(); say('周期任务已保存'); }
+  } else if(act === 'disable'){
+    const t = (state.quadrantTasks || []).find(x => x.id === id); if(!t) return;
+    /* 停用 = 不再滚动。备份 repeatDay 到 wbRecurOffDay，置 repeat:''（保留任务与数据）。 */
+    t.wbRecurOffDay = t.repeatDay || (t.due ? parseInt(t.due.slice(8,10),10) : 10);
+    t.repeat = '';
+    wbEditingRecur = ''; wbRecurConfirmId = ''; saveState(); renderAll(); say('已停用：任务保留，不再按月滚动');
+  } else if(act === 'enable'){
+    const t = (state.quadrantTasks || []).find(x => x.id === id); if(!t) return;
+    t.repeat = 'monthly';
+    t.repeatDay = t.wbRecurOffDay || t.repeatDay || 10;
+    t.wbRecurOffDay = undefined;
+    t.due = wbRecurComputeDue(t.repeatDay);
+    wbEditingRecur = ''; wbRecurConfirmId = ''; saveState(); renderAll(); say('已启用：下次发生 ' + t.due);
+  } else if(act === 'del'){
+    wbRecurConfirmId = id; wbRenderRecurManager();
+    setTimeout(function(){ if(wbRecurConfirmId === id){ wbRecurConfirmId = ''; wbRenderRecurManager(); } }, 4000);
+  } else if(act === 'del-now'){
+    const t = (state.quadrantTasks || []).find(x => x.id === id); if(!t) return;
+    /* 删除二次确认：第一击变按钮文案，第二击弹系统确认框，双保险 */
+    showConfirm('删除周期任务「' + (t.title || '') + '」？', '这条任务会从数据里彻底移除，不可恢复。', function(){
+      state.quadrantTasks = state.quadrantTasks.filter(x => x.id !== id);
+      wbEditingRecur = ''; wbRecurConfirmId = '';
+      saveState(); renderAll(); say('已删除周期任务');
+    });
+    wbRecurConfirmId = '';
+  }
+});
+
+/* 包装 renderSettings：设置页每次渲染后同步周期卡片 */
+const _wbOrigRenderSettingsP30 = renderSettings;
+renderSettings = function(){
+  _wbOrigRenderSettingsP30.apply(this, arguments);
+  try{ wbRenderRecurManager(); }catch(e){}
+};
+
+/* ===== P32（2026-12-29）：灵感手记折叠列表 ===== */
+const WB_INSP_OPEN = {};   /* 会话内展开状态：id -> true；刷新后全部收起（符合「最新置顶、默认折叠」预期） */
+/* P32c: 手动排序。存 localStorage（id 数组），不碰数据结构。
+   手动拖过 → 按手动顺序；没拖过的记录按日期倒序追加在后面。 */
+const WB_INSP_ORDER_KEY = 'wb_insp_order_v1';
+function wbInspGetOrder(){ try{ const v = JSON.parse(localStorage.getItem(WB_INSP_ORDER_KEY) || '[]'); return Array.isArray(v) ? v : []; }catch(e){ return []; } }
+function wbInspSaveOrder(ids){ try{ localStorage.setItem(WB_INSP_ORDER_KEY, JSON.stringify(ids)); }catch(e){} }
+function wbInspSorted(){
+  const notes = (state.inspirationNotes || []).slice();
+  const manual = wbInspGetOrder().filter(id => notes.some(n => n.id === id));  /* 剔除已删除的 */
+  const rest = notes.filter(n => manual.indexOf(n.id) < 0)
+    .sort((a,b) => (b.createdAt||'').localeCompare(a.createdAt||''));
+  return manual.map(id => notes.find(n => n.id === id)).concat(rest);
+}
+
+/* 从记录文本提取「标题」：
+   1) 圣经章节：首行「书卷 章:节」引用 → 只显示章节标题；
+   2) 尾部括号引用「(撒母耳记下 7:28-29 和合本)」→ 同样只显示章节引用；
+   3) 其余 → 取首行前 32 字做摘要。 */
+function wbInspSummary(text){
+  const s = (text || '').trim();
+  if(!s) return '（空记录）';
+  /* 尾部括号引用：……(罗马书 5:3-5 和合本) */
+  const tail = s.match(/[（(]([^（）()]{2,40}?[\d]{1,3}[:：][\d]{1,3}(?:[-–—][\d]{1,3})?[^（）()]{0,12})[)）]\s*$/);
+  if(tail) return tail[1].trim();
+  /* 首行就是引用：诗篇23:1-6和合本 / 约翰福音 3:16 */
+  const first = s.split('\n')[0].trim();
+  if(/^[\u4e00-\u9fa5]{1,8}\s*[\d]{1,3}\s*[:：]\s*[\d]{1,3}/.test(first) && first.length <= 24) return first;
+  /* 普通 → 首行摘要 */
+  const flat = s.replace(/\s+/g, ' ');
+  return flat.length > 32 ? flat.slice(0, 32) + '…' : flat;
+}
+function wbInspIsScripture(text){
+  const s = (text || '').trim();
+  if(/[（(][^（）()]{2,40}?[\d]{1,3}[:：][\d]{1,3}[^（）()]{0,12}[)）]\s*$/.test(s)) return true;
+  const first = s.split('\n')[0].trim();
+  return /^[\u4e00-\u9fa5]{1,8}\s*[\d]{1,3}\s*[:：]\s*[\d]{1,3}/.test(first) && first.length <= 24;
+}
+function wbInspDate(ts){
+  if(!ts) return '';
+  const d = new Date(ts);
+  if(isNaN(d.getTime())) return '';
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+
+/* 覆盖渲染：折叠列表。展开的那条显示全文（含原有删除按钮与时间），其余一行。 */
+const _wbOrigRenderInspirationP32 = renderInspiration;
+renderInspiration = function(){
+  const notes = wbInspSorted();
+  $('inspCount').textContent = notes.length + ' 条';
+  const list = $('inspList');
+  if(notes.length === 0){
+    list.innerHTML = '<div class="insp-empty">还没有记录，写下第一段灵感吧～</div>';
+    return;
+  }
+  list.innerHTML = notes.map(function(n){
+    const open = !!WB_INSP_OPEN[n.id];
+    if(open){
+      /* 展开态：全文卡片。P32c：收起按钮去文字改小三角放 meta 行尾；展开卡同样可参与拖拽记序 */
+      return `<div class="insp-item insp-open" data-insp-id="${n.id}" draggable="true" data-insp-drag="${n.id}">
+        <button class="insp-del" data-action="insp-delete" data-arg="${n.id}" title="删除">${ICON.trash}</button>
+        <div class="insp-text">${esc(n.text)}</div>
+        <div class="insp-meta"><span class="insp-time">${timeAgo(n.createdAt)}</span><button class="insp-collapse" data-insp-act="toggle" data-insp-target="${n.id}" title="收起" aria-label="收起">▾</button></div>
+      </div>`;
+    }
+    /* 折叠态：一行 = 标题/摘要 + 日期 + 拖拽手柄 + 展开箭头。P32c: 整行可拖拽排序 */
+    return `<div class="insp-row" data-insp-act="toggle" data-insp-target="${n.id}" draggable="true" data-insp-drag="${n.id}" role="button" tabindex="0" aria-expanded="false">
+      <span class="insp-row-grip" title="拖动排序">⋮⋮</span>
+      <span class="insp-row-title">${esc(wbInspSummary(n.text))}</span>
+      <span class="insp-row-date">${wbInspDate(n.createdAt) || timeAgo(n.createdAt)}</span>
+      <span class="insp-row-arrow">▸</span>
+    </div>`;
+  }).join('');
+};
+
+/* P32c: 拖拽排序（HTML5 DnD + 触摸长按兜底）。拖完立即存 localStorage 并重渲染。 */
+let wbInspDragId = '';
+document.addEventListener('dragstart', function(e){
+  const row = e.target.closest ? e.target.closest('[data-insp-drag]') : null;
+  if(!row) return;
+  wbInspDragId = row.getAttribute('data-insp-drag');
+  if(e.dataTransfer){ e.dataTransfer.effectAllowed = 'move'; try{ e.dataTransfer.setData('text/plain', wbInspDragId); }catch(err){} }
+});
+document.addEventListener('dragover', function(e){
+  if(!wbInspDragId) return;
+  const row = e.target.closest ? e.target.closest('[data-insp-drag]') : null;
+  if(!row || row.getAttribute('data-insp-drag') === wbInspDragId) return;
+  e.preventDefault();
+  const list = $('inspList');
+  const dragRow = list.querySelector('[data-insp-drag="' + wbInspDragId + '"]');
+  if(dragRow && dragRow !== row){
+    const rect = row.getBoundingClientRect();
+    const before = (e.clientY - rect.top) < rect.height / 2;
+    list.insertBefore(dragRow, before ? row : row.nextSibling);
+  }
+});
+document.addEventListener('drop', function(e){
+  if(!wbInspDragId) return;
+  e.preventDefault();
+  wbInspDragId = '';
+  /* 从重排后的 DOM 读出新顺序 → 写回 localStorage */
+  const ids = Array.from(document.querySelectorAll('#inspList [data-insp-drag]')).map(el => el.getAttribute('data-insp-drag'));
+  wbInspSaveOrder(ids);
+  renderInspiration();
+});
+document.addEventListener('dragend', function(){ wbInspDragId = ''; });
+
+/* P32c-触屏兜底：手机浏览器不触发 HTML5 DnD，用长按拖动实现同样排序。
+   长按 350ms 激活 → 手指移动带动行 → 松手落位。只作用于折叠行与展开卡本体，不影响点按展开。 */
+let wbInspTouch = null;   /* { id, el, startY, timer, active } */
+document.addEventListener('touchstart', function(e){
+  if(e.touches.length !== 1) return;
+  const row = e.target.closest ? e.target.closest('[data-insp-drag]') : null;
+  if(!row) return;
+  /* 点在按钮/链接上不启动拖拽 */
+  if(e.target.closest('button, a')) return;
+  const id = row.getAttribute('data-insp-drag');
+  wbInspTouch = { id: id, el: row, startY: e.touches[0].clientY, timer: setTimeout(function(){
+    if(wbInspTouch && wbInspTouch.id === id){ wbInspTouch.active = true; row.style.opacity = '0.5'; try{ if(navigator.vibrate) navigator.vibrate(30); }catch(err){} }
+  }, 350) };
+}, { passive: true });
+document.addEventListener('touchmove', function(e){
+  if(!wbInspTouch || !wbInspTouch.active) return;
+  e.preventDefault();
+  const y = e.touches[0].clientY;
+  const rows = Array.from(document.querySelectorAll('#inspList [data-insp-drag]'));
+  const target = rows.find(function(r){
+    const rect = r.getBoundingClientRect();
+    return y >= rect.top && y <= rect.bottom && r !== wbInspTouch.el;
+  });
+  if(target){
+    const rect = target.getBoundingClientRect();
+    const before = (y - rect.top) < rect.height / 2;
+    const list = $('inspList');
+    list.insertBefore(wbInspTouch.el, before ? target : target.nextSibling);
+  }
+}, { passive: false });
+document.addEventListener('touchend', function(){
+  if(!wbInspTouch) return;
+  clearTimeout(wbInspTouch.timer);
+  if(wbInspTouch.active){
+    wbInspTouch.el.style.opacity = '';
+    /* 从重排后的 DOM 读出新顺序 → 写回 localStorage；展开状态清掉避免残影 */
+    const ids = Array.from(document.querySelectorAll('#inspList [data-insp-drag]')).map(function(el){ return el.getAttribute('data-insp-drag'); });
+    wbInspSaveOrder(ids);
+    WB_INSP_OPEN[wbInspTouch.id] = false;
+    wbInspDragId = '';
+    renderInspiration();
+    try{ toast('顺序已保存'); }catch(err){}
+  }
+  wbInspTouch = null;
+});
+
+/* 折叠事件：独立 data-insp-act 委托，不碰既有 data-action（insp-delete 走原管道） */
+document.addEventListener('click', function(e){
+  const el = e.target.closest ? e.target.closest('[data-insp-act]') : null;
+  if(!el) return;
+  /* P32c: 点在拖拽手柄上不触发展开 */
+  if(e.target.closest && e.target.closest('.insp-row-grip')) return;
+  const id = el.getAttribute('data-insp-target') || '';
+  if(!id) return;
+  /* 点的是展开卡片里的「收起」按钮，或折叠行本体 → 翻转展开状态 */
+  if(WB_INSP_OPEN[id]) WB_INSP_OPEN[id] = false;
+  else WB_INSP_OPEN[id] = true;
+  renderInspiration();
+});
+
+/* ===== P33（2026-12-29）：我的模块横排三列小卡 ===== */
+const _wbOrigRenderEntryCardsP33 = renderEntryCards;
+renderEntryCards = function(){
+  const wrap = $('entryCards');
+  if(!wrap) return;
+  const names = wbCatNames();
+  if(!names.length){ wrap.innerHTML = '<div class="tree-empty">还没有分类，到「设置 → 分类管理」新增一个</div>'; return; }
+  wrap.innerHTML = names.map(function(name, i){
+    const c = state.categories[name] || {};
+    const enabled = c.enabled !== false;
+    const cnt = countLeafNodes(c.items || []);
+    return `<div class="entry-card p33-tile ${enabled ? '' : 'disabled'}" data-action="open-module" data-arg="${esc(name)}" role="button" tabindex="0">
+      <button class="p33-toggle ${enabled ? '' : 'off'}" data-action="toggle-category" data-arg="${esc(name)}" title="${enabled ? '点击停用' : '点击启用'}" aria-label="${enabled ? '停用' : '启用'}">${enabled ? '●' : '○'}</button>
+      <div class="p33-icon">${wbCatIcon(name, 'entry')}</div>
+      <div class="p33-name">${esc(name)}</div>
+      <div class="p33-count">${cnt} 项</div>
+    </div>`;
+  }).join('');
+};
 
 init();
 try{ shareInit(); }catch(e){}
