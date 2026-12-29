@@ -198,6 +198,16 @@ input,select,textarea{font-family:inherit; font-size:16px; color:var(--text);}
 #inspInput:focus{border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft);}
 .insp-bar{display:flex; align-items:center; justify-content:flex-end; margin-top:10px; gap:8px;}
 .insp-list{margin-top:12px; display:flex; flex-direction:column; gap:8px;}
+/* P32: 折叠行样式（手机友好：44px 级触达、单行省略、箭头标识） */
+.insp-row{display:flex; align-items:center; gap:10px; padding:12px 14px; min-height:44px;
+  background:#7c6a9c; border:1px solid #6b5a8a; border-radius:10px; cursor:pointer; user-select:none;}
+.insp-row:active{filter:brightness(1.08);}
+.insp-row-title{flex:1; min-width:0; font-size:14px; font-weight:700; color:#fff;
+  font-family:var(--font-serif); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+.insp-row-date{font-size:12px; color:rgba(255,255,255,.75); flex-shrink:0;}
+.insp-row-arrow{color:rgba(255,255,255,.75); flex-shrink:0; font-size:12px;}
+.insp-collapse{border:none; background:rgba(255,255,255,.18); color:#fff; font-size:12px;
+  padding:4px 10px; border-radius:6px; cursor:pointer; position:absolute; top:8px; right:40px;}
 .insp-empty{text-align:center; color:var(--muted); font-size:13px; padding:18px; border:1px dashed var(--border); border-radius:10px; background:var(--card2);}
 .insp-item{
   background:#7c6a9c; border:1px solid #6b5a8a; border-radius:10px;
@@ -1050,7 +1060,7 @@ function isTouch(){ return ('ontouchstart' in window) || navigator.maxTouchPoint
 
 const STORAGE_KEY = 'wb_personal_workbench_v2';
 /* ===== P20-P24 (2026-11-09) 根治「界面消失」：令牌与界面解耦 ===== */
-const BUILD_NO = '20261229b';
+const BUILD_NO = '20261229c';
 const GOOD_KEY = 'wb_last_good_state_v1';
 const META_KEY = 'wb_local_meta_v1';
 const PREV_KEY = 'wb_prev_state_v1';
@@ -4020,6 +4030,81 @@ renderSettings = function(){
   _wbOrigRenderSettingsP30.apply(this, arguments);
   try{ wbRenderRecurManager(); }catch(e){}
 };
+
+/* ===== P32（2026-12-29）：灵感手记折叠列表 ===== */
+const WB_INSP_OPEN = {};   /* 会话内展开状态：id -> true；刷新后全部收起（符合「最新置顶、默认折叠」预期） */
+
+/* 从记录文本提取「标题」：
+   1) 圣经章节：首行「书卷 章:节」引用 → 只显示章节标题；
+   2) 尾部括号引用「(撒母耳记下 7:28-29 和合本)」→ 同样只显示章节引用；
+   3) 其余 → 取首行前 32 字做摘要。 */
+function wbInspSummary(text){
+  const s = (text || '').trim();
+  if(!s) return '（空记录）';
+  /* 尾部括号引用：……(罗马书 5:3-5 和合本) */
+  const tail = s.match(/[（(]([^（）()]{2,40}?[\d]{1,3}[:：][\d]{1,3}(?:[-–—][\d]{1,3})?[^（）()]{0,12})[)）]\s*$/);
+  if(tail) return tail[1].trim();
+  /* 首行就是引用：诗篇23:1-6和合本 / 约翰福音 3:16 */
+  const first = s.split('\n')[0].trim();
+  if(/^[\u4e00-\u9fa5]{1,8}\s*[\d]{1,3}\s*[:：]\s*[\d]{1,3}/.test(first) && first.length <= 24) return first;
+  /* 普通 → 首行摘要 */
+  const flat = s.replace(/\s+/g, ' ');
+  return flat.length > 32 ? flat.slice(0, 32) + '…' : flat;
+}
+function wbInspIsScripture(text){
+  const s = (text || '').trim();
+  if(/[（(][^（）()]{2,40}?[\d]{1,3}[:：][\d]{1,3}[^（）()]{0,12}[)）]\s*$/.test(s)) return true;
+  const first = s.split('\n')[0].trim();
+  return /^[\u4e00-\u9fa5]{1,8}\s*[\d]{1,3}\s*[:：]\s*[\d]{1,3}/.test(first) && first.length <= 24;
+}
+function wbInspDate(ts){
+  if(!ts) return '';
+  const d = new Date(ts);
+  if(isNaN(d.getTime())) return '';
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+
+/* 覆盖渲染：折叠列表。展开的那条显示全文（含原有删除按钮与时间），其余一行。 */
+const _wbOrigRenderInspirationP32 = renderInspiration;
+renderInspiration = function(){
+  const notes = (state.inspirationNotes || []).slice().sort((a,b) => (b.createdAt||'').localeCompare(a.createdAt||''));
+  $('inspCount').textContent = notes.length + ' 条';
+  const list = $('inspList');
+  if(notes.length === 0){
+    list.innerHTML = '<div class="insp-empty">还没有记录，写下第一段灵感吧～</div>';
+    return;
+  }
+  list.innerHTML = notes.map(function(n){
+    const open = !!WB_INSP_OPEN[n.id];
+    if(open){
+      /* 展开态：与原版相同的全文卡片，头部加「收起」 */
+      return `<div class="insp-item insp-open" data-insp-id="${n.id}">
+        <button class="insp-del" data-action="insp-delete" data-arg="${n.id}" title="删除">${ICON.trash}</button>
+        <button class="insp-collapse" data-insp-act="toggle" data-insp-target="${n.id}" title="收起">收起 ▴</button>
+        <div class="insp-text">${esc(n.text)}</div>
+        <div class="insp-meta"><span class="insp-time">${timeAgo(n.createdAt)}</span></div>
+      </div>`;
+    }
+    /* 折叠态：一行 = 标题/摘要 + 日期 + 展开箭头 */
+    return `<div class="insp-row" data-insp-act="toggle" data-insp-target="${n.id}" role="button" tabindex="0" aria-expanded="false">
+      <span class="insp-row-title">${esc(wbInspSummary(n.text))}</span>
+      <span class="insp-row-date">${wbInspDate(n.createdAt) || timeAgo(n.createdAt)}</span>
+      <span class="insp-row-arrow">▸</span>
+    </div>`;
+  }).join('');
+};
+
+/* 折叠事件：独立 data-insp-act 委托，不碰既有 data-action（insp-delete 走原管道） */
+document.addEventListener('click', function(e){
+  const el = e.target.closest ? e.target.closest('[data-insp-act]') : null;
+  if(!el) return;
+  const id = el.getAttribute('data-insp-target') || '';
+  if(!id) return;
+  /* 点的是展开卡片里的「收起」按钮，或折叠行本体 → 翻转展开状态 */
+  if(WB_INSP_OPEN[id]) WB_INSP_OPEN[id] = false;
+  else WB_INSP_OPEN[id] = true;
+  renderInspiration();
+});
 
 init();
 
