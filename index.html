@@ -1050,7 +1050,7 @@ function isTouch(){ return ('ontouchstart' in window) || navigator.maxTouchPoint
 
 const STORAGE_KEY = 'wb_personal_workbench_v2';
 /* ===== P20-P24 (2026-11-09) 根治「界面消失」：令牌与界面解耦 ===== */
-const BUILD_NO = '20261113b';
+const BUILD_NO = '20261229a';
 const GOOD_KEY = 'wb_last_good_state_v1';
 const META_KEY = 'wb_local_meta_v1';
 const PREV_KEY = 'wb_prev_state_v1';
@@ -3812,6 +3812,210 @@ document.addEventListener('click', function(e){
     wbEditingCat = ''; saveState(); renderAll(); say('已删除分类：' + name);
   }
 });
+
+/* ===== P30（2026-12-29）：周期任务 · 每月固定事项 ===== */
+let wbEditingRecur = '';      /* 正在编辑的任务 id；'new' = 新建行 */
+let wbRecurConfirmId = '';    /* 待二次确认删除的任务 id */
+
+function wbQuadrantOfFields(important, urgent){
+  /* 与 quadrantOf / moveTaskToQuadrant 同一张 map（v3 §7），不另写 */
+  if(important && urgent) return 'q1';
+  if(!important && urgent) return 'q2';
+  if(important && !urgent) return 'q3';
+  return 'q4';
+}
+function wbRecurComputeDue(day, base){
+  /* 由 repeatDay 算下一个发生日：本月该日已过 → 下月（base 传入可测未来月份） */
+  const now = base ? new Date(base) : new Date();
+  const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let d = new Date(now.getFullYear(), now.getMonth(), day);
+  if(d < today0) d = new Date(now.getFullYear(), now.getMonth() + 1, day);
+  const fmt = x => x.getFullYear() + '-' + String(x.getMonth()+1).padStart(2,'0') + '-' + String(x.getDate()).padStart(2,'0');
+  return fmt(d);
+}
+function wbRecurQuadrantLabel(q){
+  return { q1:'重要·紧急', q2:'紧急·不重要', q3:'重要·不紧急', q4:'不重要·不紧急' }[q] || 'q?';
+}
+
+/* 卡片渲染：容器挂在「分类管理」卡片之后 */
+function wbRenderRecurManager(){
+  let box = $('wbRecurManager');
+  if(!box){
+    /* 插在「分类管理」卡片之后（若已渲染），否则退到分类开关卡片之后 */
+    const catBox = $('wbCatManager');
+    const anchorCard = (catBox && catBox.closest('.settings-card')) ||
+      ($('categorySettings') && $('categorySettings').closest('.settings-card'));
+    if(!anchorCard) return;
+    const card = document.createElement('div');
+    card.className = 'settings-card';
+    card.innerHTML = '<h4>周期任务 · 每月固定事项</h4><div id="wbRecurManager"></div>';
+    anchorCard.insertAdjacentElement('afterend', card);
+    box = $('wbRecurManager');
+  }
+  const all = state.quadrantTasks || [];
+  /* 只列「周期任务」：repeat='monthly' 的，或停用过的（有 dueTime+remindLeadDays 标记的走这里）。
+     判定：任务上有 recurOn 标记（本卡片写入时打上），兼容早前 AI 直接写数据的 salary-monthly-10th。 */
+  const rows = all.filter(t => t.repeat === 'monthly' || t.recurOn || t.wbRecurOff);
+  let html = `<p class="desc" style="font-size:13px;color:var(--muted);margin:6px 0 12px;">
+    每月几号的固定事项（如发工资）在这里设置。到点前几天会自动出现在四象限里，完成后次月自动翻篇。
+    日期只能选 1–28 号（29–31 在小月不存在，为避免混乱不开放）。只做「到点出现在象限」，无声音提醒。
+    停用 ≠ 删除：停用后任务保留在数据里，只是不再按月滚动。
+  </p>`;
+  rows.forEach(function(t){
+    const off = !t.repeat;
+    if(wbEditingRecur === t.id){
+      html += wbRecurFormHTML(t, false);
+    } else {
+      const q = wbQuadrantOfFields(!!t.important, !!t.urgent);
+      html += `<div class="set-row" style="flex-wrap:wrap;gap:6px;">
+        <span class="k" style="flex:1;min-width:180px;">${esc(t.title || '(未命名)')}
+          <small>每月 ${t.wbRecurOffDay || t.repeatDay || '-'} 号 ${esc(t.dueTime || '17:00')} · 提前 ${t.remindLeadDays || 0} 天 · ${wbRecurQuadrantLabel(q)} · ${esc(t.source || '')}${off ? ' · 已停用' : ''}</small>
+        </span>
+        <button class="btn small" data-wb-recur-act="edit" data-wb-id="${esc(t.id)}">编辑</button>
+        <button class="btn small ${off ? 'primary' : ''}" data-wb-recur-act="${off ? 'enable' : 'disable'}" data-wb-id="${esc(t.id)}">${off ? '启用' : '停用'}</button>
+        <button class="btn small" data-wb-recur-act="${wbRecurConfirmId === t.id ? 'del-now' : 'del'}" data-wb-id="${esc(t.id)}">${wbRecurConfirmId === t.id ? '再点一次确认删除' : '删除'}</button>
+      </div>`;
+    }
+  });
+  if(!rows.length) html += '<div class="set-row"><span class="k">还没有周期任务，用下面按钮新增一条</span></div>';
+  if(wbEditingRecur === 'new'){
+    html += wbRecurFormHTML(null, true);
+  } else {
+    html += `<div class="set-actions" style="margin-top:12px;">
+      <button class="btn small primary" data-wb-recur-act="new">＋ 新增周期任务</button>
+    </div>`;
+  }
+  box.innerHTML = html;
+}
+
+/* 编辑/新建表单行（同一段代码服务两种模式） */
+function wbRecurFormHTML(t, isNew){
+  const v = {
+    title: isNew ? '' : (t.title || ''),
+    day: isNew ? 10 : (t.wbRecurOffDay || t.repeatDay || 10),
+    time: isNew ? '17:00' : (t.dueTime || '17:00'),
+    lead: isNew ? 3 : (t.remindLeadDays || 0),
+    q: isNew ? 'q1' : wbQuadrantOfFields(!!t.important, !!t.urgent),
+    source: isNew ? (wbCatNames()[0] || '') : (t.source || '')
+  };
+  const srcSel = ['<option value="事务">事务处理器</option>'].concat(wbCatNames().map(function(n){
+    return '<option value="' + esc(n) + '"' + (v.source === n ? ' selected' : '') + '>' + esc(n) + '</option>';
+  })).join('');
+  /* 现役条目的 source 可能是历史路径（如 财务/月度固定事项），不在下拉选项里。
+     追加一个只读的「保持原值」选项，避免保存时被改写成第一项（数据防污染）。 */
+  const knownSrc = v.source === '事务' || wbCatNames().indexOf(v.source) >= 0;
+  const srcSelFull = knownSrc ? srcSel
+    : srcSel + '<option value="' + esc(v.source) + '" selected>' + esc(v.source) + '（保持原分类）</option>';
+  const qOpt = function(val, label){ return '<option value="' + val + '"' + (v.q === val ? ' selected' : '') + '>' + label + '</option>'; };
+  return `<div class="set-row" style="flex-wrap:wrap;gap:8px;background:var(--card2);border-radius:8px;padding:10px;">
+    <input type="text" id="wbRecurTitle" maxlength="30" placeholder="任务名称，如 发工资" value="${esc(v.title)}" style="flex:1;min-width:150px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);">
+    <label style="font-size:12px;color:var(--muted);">每月
+      <input type="number" id="wbRecurDay" min="1" max="28" value="${v.day}" style="width:64px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);"> 号</label>
+    <label style="font-size:12px;color:var(--muted);">
+      <input type="time" id="wbRecurTime" value="${esc(v.time)}" style="padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);"></label>
+    <label style="font-size:12px;color:var(--muted);">提前
+      <input type="number" id="wbRecurLead" min="0" max="28" value="${v.lead}" style="width:56px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);"> 天出现</label>
+    <label style="font-size:12px;color:var(--muted);">象限
+      <select id="wbRecurQuad" style="padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);">
+        ${qOpt('q1','重要·紧急')}${qOpt('q2','紧急·不重要')}${qOpt('q3','重要·不紧急')}${qOpt('q4','不重要·不紧急')}
+      </select></label>
+    <label style="font-size:12px;color:var(--muted);">分类
+      <select id="wbRecurSource" style="padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);">${srcSelFull}</select></label>
+    <button class="btn small primary" data-wb-recur-act="${isNew ? 'save-new' : 'save-edit'}" data-wb-id="${isNew ? '' : esc(t.id)}">保存</button>
+    <button class="btn small" data-wb-recur-act="cancel">取消</button>
+  </div>`;
+}
+
+/* 读取表单 → 写入任务对象（新建必带 id/inQuadrant/due；旧条目保留原 id） */
+function wbRecurSaveFromForm(id){
+  const g = x => $(x) ? $(x).value : '';
+  const title = g('wbRecurTitle').trim();
+  if(!title){ toast('任务名称不能为空'); return false; }
+  const day = parseInt(g('wbRecurDay'), 10);
+  if(!(day >= 1 && day <= 28)){ toast('每月几号只能填 1–28'); return false; }
+  const time = g('wbRecurTime') || '17:00';
+  let lead = parseInt(g('wbRecurLead'), 10); if(!(lead >= 0)) lead = 0; if(lead > 28) lead = 28;
+  const q = g('wbRecurQuad') || 'q1';
+  const src = g('wbRecurSource') || '';
+  const qmap = { q1:{important:true,urgent:true}, q2:{important:false,urgent:true}, q3:{important:true,urgent:false}, q4:{important:false,urgent:false} };
+  const fq = qmap[q] || qmap.q1;
+  if(!state.quadrantTasks) state.quadrantTasks = [];
+  let t;
+  if(id){
+    t = state.quadrantTasks.find(x => x.id === id);
+    if(!t){ toast('任务不存在，可能已被删除'); return false; }
+  } else {
+    t = { id: 'recur-' + Date.now(), done:false, remind:false, remindLead:0, url:'', note:'', inQuadrant:true, recurOn:true };
+    state.quadrantTasks.push(t);
+  }
+  t.title = title;
+  t.repeat = 'monthly';
+  t.repeatDay = day;
+  t.dueTime = time;
+  t.remindLeadDays = lead;
+  t.important = !!fq.important;
+  t.urgent = !!fq.urgent;
+  t.inQuadrant = true;
+  t.recurOn = true;
+  t.source = src;
+  t.wbRecurOffDay = undefined;   /* 若曾停用，清掉停用前的日期备份 */
+  t.due = wbRecurComputeDue(day);   /* 立即生效：把 due 滚到下一个发生日 */
+  if(t.done) t.done = false;
+  return true;
+}
+
+/* 周期卡片事件（独立 data-wb-recur-act 委托，不碰既有 data-action / data-wb-act） */
+document.addEventListener('click', function(e){
+  const el = e.target.closest ? e.target.closest('[data-wb-recur-act]') : null;
+  if(!el || el.disabled) return;
+  const act = el.getAttribute('data-wb-recur-act');
+  const id = el.getAttribute('data-wb-id') || '';
+  const say = function(m){ try{ toast(m); }catch(err){} };
+  if(act === 'new'){
+    wbEditingRecur = 'new'; wbRecurConfirmId = ''; wbRenderRecurManager();
+    setTimeout(function(){ const i = $('wbRecurTitle'); if(i) i.focus(); }, 30);
+  } else if(act === 'cancel'){
+    wbEditingRecur = ''; wbRecurConfirmId = ''; wbRenderRecurManager();
+  } else if(act === 'edit'){
+    wbEditingRecur = id; wbRecurConfirmId = ''; wbRenderRecurManager();
+  } else if(act === 'save-new'){
+    if(wbRecurSaveFromForm('')){ wbEditingRecur = ''; saveState(); renderAll(); say('已新增周期任务'); }
+  } else if(act === 'save-edit'){
+    if(wbRecurSaveFromForm(id)){ wbEditingRecur = ''; saveState(); renderAll(); say('周期任务已保存'); }
+  } else if(act === 'disable'){
+    const t = (state.quadrantTasks || []).find(x => x.id === id); if(!t) return;
+    /* 停用 = 不再滚动。备份 repeatDay 到 wbRecurOffDay，置 repeat:''（保留任务与数据）。 */
+    t.wbRecurOffDay = t.repeatDay || (t.due ? parseInt(t.due.slice(8,10),10) : 10);
+    t.repeat = '';
+    wbEditingRecur = ''; wbRecurConfirmId = ''; saveState(); renderAll(); say('已停用：任务保留，不再按月滚动');
+  } else if(act === 'enable'){
+    const t = (state.quadrantTasks || []).find(x => x.id === id); if(!t) return;
+    t.repeat = 'monthly';
+    t.repeatDay = t.wbRecurOffDay || t.repeatDay || 10;
+    t.wbRecurOffDay = undefined;
+    t.due = wbRecurComputeDue(t.repeatDay);
+    wbEditingRecur = ''; wbRecurConfirmId = ''; saveState(); renderAll(); say('已启用：下次发生 ' + t.due);
+  } else if(act === 'del'){
+    wbRecurConfirmId = id; wbRenderRecurManager();
+    setTimeout(function(){ if(wbRecurConfirmId === id){ wbRecurConfirmId = ''; wbRenderRecurManager(); } }, 4000);
+  } else if(act === 'del-now'){
+    const t = (state.quadrantTasks || []).find(x => x.id === id); if(!t) return;
+    /* 删除二次确认：第一击变按钮文案，第二击弹系统确认框，双保险 */
+    showConfirm('删除周期任务「' + (t.title || '') + '」？', '这条任务会从数据里彻底移除，不可恢复。', function(){
+      state.quadrantTasks = state.quadrantTasks.filter(x => x.id !== id);
+      wbEditingRecur = ''; wbRecurConfirmId = '';
+      saveState(); renderAll(); say('已删除周期任务');
+    });
+    wbRecurConfirmId = '';
+  }
+});
+
+/* 包装 renderSettings：设置页每次渲染后同步周期卡片 */
+const _wbOrigRenderSettingsP30 = renderSettings;
+renderSettings = function(){
+  _wbOrigRenderSettingsP30.apply(this, arguments);
+  try{ wbRenderRecurManager(); }catch(e){}
+};
 
 init();
 
