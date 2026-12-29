@@ -202,12 +202,18 @@ input,select,textarea{font-family:inherit; font-size:16px; color:var(--text);}
 .insp-row{display:flex; align-items:center; gap:10px; padding:12px 14px; min-height:44px;
   background:#7c6a9c; border:1px solid #6b5a8a; border-radius:10px; cursor:pointer; user-select:none;}
 .insp-row:active{filter:brightness(1.08);}
+.insp-row-grip{color:rgba(255,255,255,.6); flex-shrink:0; font-size:13px; letter-spacing:-2px; cursor:grab; padding:4px 2px;}
 .insp-row-title{flex:1; min-width:0; font-size:14px; font-weight:700; color:#fff;
   font-family:var(--font-serif); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
 .insp-row-date{font-size:12px; color:rgba(255,255,255,.75); flex-shrink:0;}
 .insp-row-arrow{color:rgba(255,255,255,.75); flex-shrink:0; font-size:12px;}
-.insp-collapse{border:none; background:rgba(255,255,255,.18); color:#fff; font-size:12px;
-  padding:4px 10px; border-radius:6px; cursor:pointer; position:absolute; top:8px; right:40px;}
+/* P32c: 收起按钮 = 右下角小三角（在 meta 行尾部，不压正文） */
+.insp-collapse{border:none; background:transparent; color:rgba(255,255,255,.85); font-size:15px;
+  padding:2px 8px; cursor:pointer; flex-shrink:0; line-height:1;}
+.insp-collapse:active{color:#fff;}
+/* P32c: 拖拽中的行视觉反馈 */
+.insp-row[draggable="true"]{transition:opacity .15s;}
+
 .insp-empty{text-align:center; color:var(--muted); font-size:13px; padding:18px; border:1px dashed var(--border); border-radius:10px; background:var(--card2);}
 .insp-item{
   background:#7c6a9c; border:1px solid #6b5a8a; border-radius:10px;
@@ -1060,7 +1066,7 @@ function isTouch(){ return ('ontouchstart' in window) || navigator.maxTouchPoint
 
 const STORAGE_KEY = 'wb_personal_workbench_v2';
 /* ===== P20-P24 (2026-11-09) 根治「界面消失」：令牌与界面解耦 ===== */
-const BUILD_NO = '20261229c';
+const BUILD_NO = '20261229d';
 const GOOD_KEY = 'wb_last_good_state_v1';
 const META_KEY = 'wb_local_meta_v1';
 const PREV_KEY = 'wb_prev_state_v1';
@@ -4033,6 +4039,18 @@ renderSettings = function(){
 
 /* ===== P32（2026-12-29）：灵感手记折叠列表 ===== */
 const WB_INSP_OPEN = {};   /* 会话内展开状态：id -> true；刷新后全部收起（符合「最新置顶、默认折叠」预期） */
+/* P32c: 手动排序。存 localStorage（id 数组），不碰云端数据结构。
+   手动拖过 → 按手动顺序；没拖过的记录按日期倒序追加在后面。 */
+const WB_INSP_ORDER_KEY = 'wb_insp_order_v1';
+function wbInspGetOrder(){ try{ const v = JSON.parse(localStorage.getItem(WB_INSP_ORDER_KEY) || '[]'); return Array.isArray(v) ? v : []; }catch(e){ return []; } }
+function wbInspSaveOrder(ids){ try{ localStorage.setItem(WB_INSP_ORDER_KEY, JSON.stringify(ids)); }catch(e){} }
+function wbInspSorted(){
+  const notes = (state.inspirationNotes || []).slice();
+  const manual = wbInspGetOrder().filter(id => notes.some(n => n.id === id));  /* 剔除已删除的 */
+  const rest = notes.filter(n => manual.indexOf(n.id) < 0)
+    .sort((a,b) => (b.createdAt||'').localeCompare(a.createdAt||''));
+  return manual.map(id => notes.find(n => n.id === id)).concat(rest);
+}
 
 /* 从记录文本提取「标题」：
    1) 圣经章节：首行「书卷 章:节」引用 → 只显示章节标题；
@@ -4067,7 +4085,7 @@ function wbInspDate(ts){
 /* 覆盖渲染：折叠列表。展开的那条显示全文（含原有删除按钮与时间），其余一行。 */
 const _wbOrigRenderInspirationP32 = renderInspiration;
 renderInspiration = function(){
-  const notes = (state.inspirationNotes || []).slice().sort((a,b) => (b.createdAt||'').localeCompare(a.createdAt||''));
+  const notes = wbInspSorted();
   $('inspCount').textContent = notes.length + ' 条';
   const list = $('inspList');
   if(notes.length === 0){
@@ -4077,16 +4095,16 @@ renderInspiration = function(){
   list.innerHTML = notes.map(function(n){
     const open = !!WB_INSP_OPEN[n.id];
     if(open){
-      /* 展开态：与原版相同的全文卡片，头部加「收起」 */
-      return `<div class="insp-item insp-open" data-insp-id="${n.id}">
+      /* 展开态：全文卡片。P32c：收起按钮去文字改小三角放 meta 行尾；展开卡同样可参与拖拽记序 */
+      return `<div class="insp-item insp-open" data-insp-id="${n.id}" draggable="true" data-insp-drag="${n.id}">
         <button class="insp-del" data-action="insp-delete" data-arg="${n.id}" title="删除">${ICON.trash}</button>
-        <button class="insp-collapse" data-insp-act="toggle" data-insp-target="${n.id}" title="收起">收起 ▴</button>
         <div class="insp-text">${esc(n.text)}</div>
-        <div class="insp-meta"><span class="insp-time">${timeAgo(n.createdAt)}</span></div>
+        <div class="insp-meta"><span class="insp-time">${timeAgo(n.createdAt)}</span><button class="insp-collapse" data-insp-act="toggle" data-insp-target="${n.id}" title="收起" aria-label="收起">▾</button></div>
       </div>`;
     }
-    /* 折叠态：一行 = 标题/摘要 + 日期 + 展开箭头 */
-    return `<div class="insp-row" data-insp-act="toggle" data-insp-target="${n.id}" role="button" tabindex="0" aria-expanded="false">
+    /* 折叠态：一行 = 标题/摘要 + 日期 + 拖拽手柄 + 展开箭头。P32c: 整行可拖拽排序 */
+    return `<div class="insp-row" data-insp-act="toggle" data-insp-target="${n.id}" draggable="true" data-insp-drag="${n.id}" role="button" tabindex="0" aria-expanded="false">
+      <span class="insp-row-grip" title="拖动排序">⋮⋮</span>
       <span class="insp-row-title">${esc(wbInspSummary(n.text))}</span>
       <span class="insp-row-date">${wbInspDate(n.createdAt) || timeAgo(n.createdAt)}</span>
       <span class="insp-row-arrow">▸</span>
@@ -4094,10 +4112,90 @@ renderInspiration = function(){
   }).join('');
 };
 
+/* P32c: 拖拽排序（HTML5 DnD + 触摸长按兜底）。拖完立即存 localStorage 并重渲染。 */
+let wbInspDragId = '';
+document.addEventListener('dragstart', function(e){
+  const row = e.target.closest ? e.target.closest('[data-insp-drag]') : null;
+  if(!row) return;
+  wbInspDragId = row.getAttribute('data-insp-drag');
+  if(e.dataTransfer){ e.dataTransfer.effectAllowed = 'move'; try{ e.dataTransfer.setData('text/plain', wbInspDragId); }catch(err){} }
+});
+document.addEventListener('dragover', function(e){
+  if(!wbInspDragId) return;
+  const row = e.target.closest ? e.target.closest('[data-insp-drag]') : null;
+  if(!row || row.getAttribute('data-insp-drag') === wbInspDragId) return;
+  e.preventDefault();
+  const list = $('inspList');
+  const dragRow = list.querySelector('[data-insp-drag="' + wbInspDragId + '"]');
+  if(dragRow && dragRow !== row){
+    const rect = row.getBoundingClientRect();
+    const before = (e.clientY - rect.top) < rect.height / 2;
+    list.insertBefore(dragRow, before ? row : row.nextSibling);
+  }
+});
+document.addEventListener('drop', function(e){
+  if(!wbInspDragId) return;
+  e.preventDefault();
+  wbInspDragId = '';
+  /* 从重排后的 DOM 读出新顺序 → 写回 localStorage */
+  const ids = Array.from(document.querySelectorAll('#inspList [data-insp-drag]')).map(el => el.getAttribute('data-insp-drag'));
+  wbInspSaveOrder(ids);
+  renderInspiration();
+});
+document.addEventListener('dragend', function(){ wbInspDragId = ''; });
+
+/* P32c-触屏兜底：手机浏览器不触发 HTML5 DnD，用长按拖动实现同样排序。
+   长按 350ms 激活 → 手指移动带动行 → 松手落位。只作用于折叠行与展开卡本体，不影响点按展开。 */
+let wbInspTouch = null;   /* { id, el, startY, timer, active } */
+document.addEventListener('touchstart', function(e){
+  if(e.touches.length !== 1) return;
+  const row = e.target.closest ? e.target.closest('[data-insp-drag]') : null;
+  if(!row) return;
+  /* 点在按钮/链接上不启动拖拽 */
+  if(e.target.closest('button, a')) return;
+  const id = row.getAttribute('data-insp-drag');
+  wbInspTouch = { id: id, el: row, startY: e.touches[0].clientY, timer: setTimeout(function(){
+    if(wbInspTouch && wbInspTouch.id === id){ wbInspTouch.active = true; row.style.opacity = '0.5'; try{ if(navigator.vibrate) navigator.vibrate(30); }catch(err){} }
+  }, 350) };
+}, { passive: true });
+document.addEventListener('touchmove', function(e){
+  if(!wbInspTouch || !wbInspTouch.active) return;
+  e.preventDefault();
+  const y = e.touches[0].clientY;
+  const rows = Array.from(document.querySelectorAll('#inspList [data-insp-drag]'));
+  const target = rows.find(function(r){
+    const rect = r.getBoundingClientRect();
+    return y >= rect.top && y <= rect.bottom && r !== wbInspTouch.el;
+  });
+  if(target){
+    const rect = target.getBoundingClientRect();
+    const before = (y - rect.top) < rect.height / 2;
+    const list = $('inspList');
+    list.insertBefore(wbInspTouch.el, before ? target : target.nextSibling);
+  }
+}, { passive: false });
+document.addEventListener('touchend', function(){
+  if(!wbInspTouch) return;
+  clearTimeout(wbInspTouch.timer);
+  if(wbInspTouch.active){
+    wbInspTouch.el.style.opacity = '';
+    /* 从重排后的 DOM 读出新顺序 → 写回 localStorage；展开状态清掉避免残影 */
+    const ids = Array.from(document.querySelectorAll('#inspList [data-insp-drag]')).map(function(el){ return el.getAttribute('data-insp-drag'); });
+    wbInspSaveOrder(ids);
+    WB_INSP_OPEN[wbInspTouch.id] = false;
+    wbInspDragId = '';
+    renderInspiration();
+    try{ toast('顺序已保存'); }catch(err){}
+  }
+  wbInspTouch = null;
+});
+
 /* 折叠事件：独立 data-insp-act 委托，不碰既有 data-action（insp-delete 走原管道） */
 document.addEventListener('click', function(e){
   const el = e.target.closest ? e.target.closest('[data-insp-act]') : null;
   if(!el) return;
+  /* P32c: 点在拖拽手柄上不触发展开 */
+  if(e.target.closest && e.target.closest('.insp-row-grip')) return;
   const id = el.getAttribute('data-insp-target') || '';
   if(!id) return;
   /* 点的是展开卡片里的「收起」按钮，或折叠行本体 → 翻转展开状态 */
