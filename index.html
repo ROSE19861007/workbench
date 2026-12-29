@@ -1050,7 +1050,7 @@ function isTouch(){ return ('ontouchstart' in window) || navigator.maxTouchPoint
 
 const STORAGE_KEY = 'wb_personal_workbench_v2';
 /* ===== P20-P24 (2026-11-09) 根治「界面消失」：令牌与界面解耦 ===== */
-const BUILD_NO = '20261229a';
+const BUILD_NO = '20261229b';
 const GOOD_KEY = 'wb_last_good_state_v1';
 const META_KEY = 'wb_local_meta_v1';
 const PREV_KEY = 'wb_prev_state_v1';
@@ -1577,8 +1577,8 @@ function quadrantOf(important, urgent){
   return 'q4';                            /* 不重要 · 不紧急 */
 }
 
-/* 月度循环任务：repeat:'monthly' 的任务，due 自动滚到下一个 repeatDay（默认取 due 的日）。
-   标记完成后，到次月自动翻篇，卡片回到象限显示下个发薪日。 */
+/* 月度循环任务：repeat:'monthly'。P31（2026-12-29）修正：只有标记完成后才滚到下一个 repeatDay；
+   未完成的逾期任务保留原 due 挂「逾期 N 天」徽标，不再无声消失。缺 due 时补算初始日期。 */
 function applyRecurrence(s){
   try{
     if(!s || !s.quadrantTasks) return false;
@@ -1588,6 +1588,7 @@ function applyRecurrence(s){
     let changed = false;
     for(const t of s.quadrantTasks){
       if(t.repeat !== 'monthly') continue;
+      if(!t.done && t.due) continue;   /* P31: 未完成不翻篇，逾期保留 */
       const day = (t.repeatDay && t.repeatDay >= 1 && t.repeatDay <= 31) ? t.repeatDay
                 : (t.due ? parseInt(t.due.slice(8,10),10) : 10);
       let d = new Date(today.getFullYear(), today.getMonth(), day);
@@ -1618,6 +1619,9 @@ function toggleTaskDone(id){
   const t = collectTasks().find(x => x.id === id);
   if(!t) return;
   updateTaskField(id, 'done', !t.done);
+  /* P31b: 完成月度循环任务时当场翻篇（滚到下个 repeatDay），不等轮询。
+     注意 t 是 collectTasks 的副本，t.done 是打勾前的旧值：旧值 false = 这次点击是「标记完成」 */
+  if(t.repeat === 'monthly' && !t.done){ applyRecurrence(state); }
   saveState();
   renderAll();
 }
