@@ -262,7 +262,24 @@ input,select,textarea{font-family:inherit; font-size:16px; color:var(--text);}
   border:1px solid var(--border); background:var(--card2); color:var(--muted);
 }
 .entry-card .toggle.off{color:var(--danger); border-color:var(--danger-soft); background:var(--danger-soft);}
-@media (max-width:720px){ .entry-cards{grid-template-columns:1fr;} }
+/* P33: 模块小卡（竖排：图标上/名称下/条数），桌面与手机统一 3 列同行 */
+.p33-tile{padding:14px 8px 12px; text-align:center;}
+.p33-tile .p33-icon{width:52px; height:52px; margin:0 auto 8px; border-radius:14px; overflow:hidden;}
+.p33-tile .p33-icon .entry-icon, .p33-tile .p33-icon > *{width:52px; height:52px; border-radius:14px;}
+.p33-name{font-size:15px; font-weight:700; color:var(--text); font-family:var(--font-serif); margin-bottom:3px;}
+.p33-count{font-size:11px; color:var(--muted);}
+.p33-toggle{position:absolute; top:8px; right:8px; width:22px; height:22px; border-radius:50%;
+  border:none; background:transparent; color:var(--ok); font-size:11px; cursor:pointer; padding:0; line-height:1;}
+.p33-toggle.off{color:var(--muted);}
+.p33-tile.disabled{opacity:.45;}
+@media (max-width:720px){
+  .entry-cards{grid-template-columns:repeat(3,1fr); gap:10px;}
+  .entry-card{padding:14px 8px 12px;}
+  .entry-card .ec-top{display:none;}
+  .entry-card .entry-num{display:none;}
+  .entry-card .ec-enter{display:none;}
+}
+@media (max-width:720px){ .entry-cards.legacy-big{grid-template-columns:1fr;} }
 
 /* 四象限 */
 .quadrant-intro{
@@ -1066,7 +1083,7 @@ function isTouch(){ return ('ontouchstart' in window) || navigator.maxTouchPoint
 
 const STORAGE_KEY = 'wb_personal_workbench_v2';
 /* ===== P20-P24 (2026-11-09) 根治「界面消失」：令牌与界面解耦 ===== */
-const BUILD_NO = '20261229d';
+const BUILD_NO = '20261229e';
 const GOOD_KEY = 'wb_last_good_state_v1';
 const META_KEY = 'wb_local_meta_v1';
 const PREV_KEY = 'wb_prev_state_v1';
@@ -4203,6 +4220,26 @@ document.addEventListener('click', function(e){
   else WB_INSP_OPEN[id] = true;
   renderInspiration();
 });
+
+/* ===== P33（2026-12-29）：我的模块横排三列小卡 ===== */
+const _wbOrigRenderEntryCardsP33 = renderEntryCards;
+renderEntryCards = function(){
+  const wrap = $('entryCards');
+  if(!wrap) return;
+  const names = wbCatNames();
+  if(!names.length){ wrap.innerHTML = '<div class="tree-empty">还没有分类，到「设置 → 分类管理」新增一个</div>'; return; }
+  wrap.innerHTML = names.map(function(name, i){
+    const c = state.categories[name] || {};
+    const enabled = c.enabled !== false;
+    const cnt = countLeafNodes(c.items || []);
+    return `<div class="entry-card p33-tile ${enabled ? '' : 'disabled'}" data-action="open-module" data-arg="${esc(name)}" role="button" tabindex="0">
+      <button class="p33-toggle ${enabled ? '' : 'off'}" data-action="toggle-category" data-arg="${esc(name)}" title="${enabled ? '点击停用' : '点击启用'}" aria-label="${enabled ? '停用' : '启用'}">${enabled ? '●' : '○'}</button>
+      <div class="p33-icon">${wbCatIcon(name, 'entry')}</div>
+      <div class="p33-name">${esc(name)}</div>
+      <div class="p33-count">${cnt} 项</div>
+    </div>`;
+  }).join('');
+};
 
 init();
 
