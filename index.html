@@ -1083,7 +1083,7 @@ function isTouch(){ return ('ontouchstart' in window) || navigator.maxTouchPoint
 
 const STORAGE_KEY = 'wb_personal_workbench_v2';
 /* ===== P20-P24 (2026-11-09) 根治「界面消失」：令牌与界面解耦 ===== */
-const BUILD_NO = '20261229e';
+const BUILD_NO = '20261229f';
 const GOOD_KEY = 'wb_last_good_state_v1';
 const META_KEY = 'wb_local_meta_v1';
 const PREV_KEY = 'wb_prev_state_v1';
@@ -4109,8 +4109,10 @@ renderInspiration = function(){
     list.innerHTML = '<div class="insp-empty">还没有记录，写下第一段灵感吧～</div>';
     return;
   }
-  list.innerHTML = notes.map(function(n){
-    const open = !!WB_INSP_OPEN[n.id];
+  list.innerHTML = notes.map(function(n, idx){
+    /* P32d: 最上层（排序后第一条）默认展开显示正文；用户收起后 WB_INSP_OPEN 记 false 则保持折叠 */
+    const collapsed = (WB_INSP_OPEN[n.id] === false);
+    const open = idx === 0 ? !collapsed : !!WB_INSP_OPEN[n.id];
     if(open){
       /* 展开态：全文卡片。P32c：收起按钮去文字改小三角放 meta 行尾；展开卡同样可参与拖拽记序 */
       return `<div class="insp-item insp-open" data-insp-id="${n.id}" draggable="true" data-insp-drag="${n.id}">
@@ -4196,10 +4198,10 @@ document.addEventListener('touchend', function(){
   clearTimeout(wbInspTouch.timer);
   if(wbInspTouch.active){
     wbInspTouch.el.style.opacity = '';
-    /* 从重排后的 DOM 读出新顺序 → 写回 localStorage；展开状态清掉避免残影 */
+    /* 从重排后的 DOM 读出新顺序 → 写回 localStorage；展开状态删键恢复默认态（P32d: 第一条默认展开） */
     const ids = Array.from(document.querySelectorAll('#inspList [data-insp-drag]')).map(function(el){ return el.getAttribute('data-insp-drag'); });
     wbInspSaveOrder(ids);
-    WB_INSP_OPEN[wbInspTouch.id] = false;
+    delete WB_INSP_OPEN[wbInspTouch.id];
     wbInspDragId = '';
     renderInspiration();
     try{ toast('顺序已保存'); }catch(err){}
@@ -4215,9 +4217,12 @@ document.addEventListener('click', function(e){
   if(e.target.closest && e.target.closest('.insp-row-grip')) return;
   const id = el.getAttribute('data-insp-target') || '';
   if(!id) return;
-  /* 点的是展开卡片里的「收起」按钮，或折叠行本体 → 翻转展开状态 */
-  if(WB_INSP_OPEN[id]) WB_INSP_OPEN[id] = false;
-  else WB_INSP_OPEN[id] = true;
+  /* 点的是展开卡片里的「收起」按钮，或折叠行本体 → 翻转展开状态。
+     P32d: undefined 视为「默认态」——第一条默认展开，其余默认折叠；翻转时先落到真实当前态再取反 */
+  const notes = wbInspSorted();
+  const isTop = notes.length > 0 && notes[0].id === id;
+  const cur = (id in WB_INSP_OPEN) ? !!WB_INSP_OPEN[id] : (isTop ? true : false);
+  WB_INSP_OPEN[id] = !cur;
   renderInspiration();
 });
 
